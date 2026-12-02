@@ -31,6 +31,25 @@ def tape_info(file_mob):
         return None, None, None, Fraction(0)
 
 
+def tape_tc_start(tape):
+    """Start timecode (seconds) of a source mob's Timecode track; 0 when it has none (Avid tape mobs of
+    transcoded media count from 00:00:00:00, AMA/import source mobs carry the file's start timecode here)."""
+    if tape is None:
+        return Fraction(0)
+    for s in tape.slots:
+        seg = s.segment
+        tcs = [seg] if type(seg).__name__ == 'Timecode' else \
+            [c for c in getattr(seg, 'components', []) if type(c).__name__ == 'Timecode']
+        if tcs:
+            try:
+                fps = tcs[0]['FPS'].value
+            except Exception:
+                fps = None
+            fps = fps or aafmodel.frac(s.edit_rate)
+            return Fraction(tcs[0].start or 0) / Fraction(fps)
+    return Fraction(0)
+
+
 def master_of(chain):
     for mob, slot_id, pos, rate in chain:
         if type(mob).__name__ == 'MasterMob':
@@ -86,13 +105,35 @@ def channels_of_master(master):
             dur = None
         out.append({'master_slot': s.slot_id, 'file_mob': fm, 'path': mac_path(url) if url else None,
                     'ptn': ptn, 'tape': tape.name if tape else None, 'tape_start': tstart,
+                    'tape_tc': tape_tc_start(tape),
                     'mslot_start': Fraction(sc.start or 0) / aafmodel.frac(s.edit_rate), 'dur': dur})
     out.sort(key=lambda c: (c['ptn'] if c['ptn'] is not None else 999, c['master_slot']))
     return out
 
 
-def plan_clip(sourceclips, length_frames, fps=24, native_rate=False):
-    """Plan one poly file for a timeline clip. sourceclips: 1 (mono pick) or 2 (stereo combiner)."""
+def link_names(master, chan):
+    """Every name Avid keeps for a source: master clip, media file, tape/source file, TapeID column, the path
+    the media was imported or linked from."""
+    names = []
+    if master is not None:
+        names.append(master.name)
+        try:
+            for t in master.get('UserComments') or []:
+                if t.name in ('TapeID', 'UNC Path', 'Source File', 'Camroll', 'Sound Roll', 'Source Name'):
+                    names.append(str(t.value))
+        except Exception:
+            pass
+    fm = chan.get('file_mob')
+    if fm is not None:
+        names.append(fm.name)
+    if chan.get('tape'):
+        names.append(chan['tape'])
+    return [n for n in names if n]
+
+
+def plan_clip(sourceclips, length_frames, fps=24, native_rate=False, whole=False):
+    """Plan one poly file for a timeline clip. sourceclips: 1 (mono pick) or 2 (stereo combiner).
+    whole=True (Copy All): the whole source instead of the used part plus handles."""
     h = Fraction(HANDLE_FRAMES, fps)
     dur = Fraction(length_frames, fps)
     picks = []
@@ -119,7 +160,7 @@ def plan_clip(sourceclips, length_frames, fps=24, native_rate=False):
                 dd = None
             chans.append({'master_slot': ms_, 'file_mob': fm, 'path': mac_path(aafmodel.file_url(fm)),
                           'ptn': ptn, 'tape': tape.name if tape else None, 'tape_start': tstart,
-                          'mslot_start': Fraction(0), 'dur': dd, 'file_pos': r_['pos']})
+                          'tape_tc': tape_tc_start(tape), 'mslot_start': Fraction(0), 'dur': dd, 'file_pos': r_['pos']})
         pick_idx = 0
         stereo = len(picks) == 2
     # position of the clip start inside the picked file, and on the tape
@@ -128,6 +169,8 @@ def plan_clip(sourceclips, length_frames, fps=24, native_rate=False):
     tape_pos = pick['tape_start'] + file_pos
     seg_start = max(Fraction(0), file_pos - h)
     seg_end = file_pos + dur + h
+    if whole and pick['dur'] is not None:
+        seg_start, seg_end = Fraction(0), max(pick['dur'], file_pos + dur)
     if pick['dur'] is not None:
         seg_end = min(seg_end, pick['dur'])
     head = file_pos - seg_start
@@ -138,7 +181,11 @@ def plan_clip(sourceclips, length_frames, fps=24, native_rate=False):
                 'path': pick['path'], 'master': master.name if master is not None else None}
     plan = {'master': master.name if master is not None else None, 'tape': pick['tape'],
             'stereo': stereo, 'pick_index': pick_idx, 'tape_seg_start': pick['tape_start'] + seg_start,
-            'seg_dur': seg_end - seg_start, 'head': head, 'channels': []}
+            'seg_dur': seg_end - seg_start, 'head': head, 'channels': [],
+            # for Link to: what the source is called, where the clip sits on its timecode, which recorder track
+            'link': {'names': link_names(master, pick), 'pos': tape_pos + pick.get('tape_tc', 0), 'dur': dur,
+                     'ptns': [chans[pick_idx + k]['ptn'] for k in range(len(picks) if stereo else 1)],
+                     'nch': len(chans) if not stereo else None}}
     names = track_names(master)
     for _, _, m_, _, _ in picks[1:]:
         for k, v in track_names(m_).items():

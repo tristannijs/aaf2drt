@@ -517,8 +517,15 @@ def tc_to_frames(tc, fps=None, drop=None):
     return frames
 
 
+FOURCC = {'h264': 'avc1', 'dnxhd': 'AVdn', 'hevc': 'hvc1', 'prores': 'apcn', 'mpeg2video': 'mpg2', 'mjpeg': 'mjpa'}
+
+
 def mp_video_item(folder_id, dirpath, name, info, fps=None):
+    """Media pool entry of a video file. MXF (Avid OP-Atom) as Resolve writes it for Avid media; other
+    containers (camera originals: MP4, MOV, ...) as Resolve 21.1 writes them: container code 16384 instead of
+    16388 and the codec as its fourcc."""
     fps = fps or FPS
+    mxf = name.lower().endswith('.mxf')
     import datetime
     tz = None   # local time of this computer, like Resolve itself
     item_id, bt_id = U(), U()
@@ -526,12 +533,12 @@ def mp_video_item(folder_id, dirpath, name, info, fps=None):
     datestr = datetime.datetime.fromtimestamp(mt, tz).strftime('%a %b %d %H:%M:%S %Y')
     datestr = datestr[:8] + datestr[8:10].replace('0', ' ', 1) + datestr[10:] if datestr[8] == '0' else datestr
     birth = info.get('birth') or mt
-    codecname = video_codec_label(info)
+    codecname = video_codec_label(info) if mxf else FOURCC.get((info.get('codec') or '').lower(), info.get('codec') or 'avc1')
     fb = codec.blob_encode(codec.pb_encode([[1, 2, [[1, 2, [[1, 2, [[6, 0, 4]]]]], [2, 2, bytes.fromhex('0000000000000006ffffffffffffffff')]]]]),
                            ver=2, compress=False).hex()
     clip = codec.blob_encode(codec.pb_encode([[1, 2, dirpath], [2, 2, name], [3, 2, datestr], [5, 2, codecname],
                                               [6, 2, name], [7, 2, U()], [13, 0, int(birth) * 1000000],
-                                              [15, 0, 4], [16, 0, 100], [18, 0, 16388]]), ver=2, compress=True).hex()
+                                              [15, 0, 4], [16, 0, 100], [18, 0, 16388 if mxf else 16384]]), ver=2, compress=True).hex()
     rate = struct.pack('<d', fps) + b'\x00' * 8
     time_b = qtb([qs('UniqueId', U()), qs('Timecode', info.get('tc') or '00:00:00:00'), qi('StartFrame', 0),
                   qi('NumFrames', int(info.get('frames') or 0)), qb('FrameRate', rate), qs('DbType', 'BtVideoTime')]).hex()

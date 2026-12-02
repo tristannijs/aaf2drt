@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 # data files (template.drt, fl_base.json) live next to the code, or in the bundle when frozen
 RES = getattr(sys, '_MEIPASS', HERE)
-import aafmodel, flmodel, polyplan, gen, codec
+import aafmodel, flmodel, polyplan, gen, codec, sources
 
 FPS = 24.0
 RATE = Fraction(24)
@@ -147,7 +147,7 @@ def frames_to_tc(frames, fps):
     return '%02d:%02d:%02d:%02d' % (s_ // 3600 % 24, s_ // 60 % 60, s_ % 60, f)
 
 
-def make_video_segments(src, info, ranges, video_dir, gap_seconds=1.0):
+def make_video_segments(src, info, ranges, video_dir, gap_seconds=1.0, whole_only=False):
     """Trimmed copies of one video file: the used ranges (media frames, handles included) are merged when they
     overlap or lie less than gap_seconds apart, and each stretch is cut without re-encoding (stream copy) into
     an Avid OP-Atom MXF with the matching start timecode (DNxHD/DNxHR; other codecs are copied whole).
@@ -163,7 +163,7 @@ def make_video_segments(src, info, ranges, video_dir, gap_seconds=1.0):
             log('  video kopiëren (volledig, %s wordt niet ingekort): %s' % (info.get('codec'), os.path.basename(src)))
             shutil.copy2(src, dst + '.part'); os.replace(dst + '.part', dst)
         return [(0, total or 10 ** 9, macp(dst), info)]
-    if (info.get('codec') or '').lower() not in TRIM_CODECS or not src.lower().endswith('.mxf'):
+    if whole_only or (info.get('codec') or '').lower() not in TRIM_CODECS or not src.lower().endswith('.mxf'):
         return whole()
     merged = []
     for a, b in sorted(ranges):
@@ -219,6 +219,7 @@ def probe_video(path):
     m = re.search(r', (\d{2,5})x(\d{2,5})', t)
     if m: info['w'], info['h'] = int(m.group(1)), int(m.group(2))
     m = re.search(r'timecode\s*:\s*([0-9:;]+)', t); info['tc'] = m.group(1) if m else '00:00:00:00'
+    info['has_tc'] = bool(m)
     m = re.search(r'reel_name\s*:\s*(.+)', t); info['reel'] = m.group(1).strip() if m else None
     m = re.search(r'material_package_name\s*:\s*(.+)', t); info['mat_name'] = m.group(1).strip() if m else None
     m = re.search(r'bitrate: (\d+) kb/s', t); info['bitrate'] = int(m.group(1)) * 1000 if m else 0
@@ -234,6 +235,80 @@ def probe_video(path):
         secs = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)) + float('0.' + m.group(4))
         info['frames'] = int(round(secs * (info.get('fps') or FPS)))
     return info
+
+
+def tc_seconds(info):
+    """Start of a probed video file on its own timecode, in seconds (None without timecode)."""
+    if not info or not info.get('has_tc'):
+        return None
+    fps = info.get('fps') or FPS
+    return gen.tc_to_frames(info['tc'], int(round(fps))) / fps
+
+
+def link_audio_clip(SRC, plan, it, label, stereo_track, pan_pts, tc, folder_id, linked_audio, media_xml, bt_ids,
+                    xml, report):
+    """Link to: put an audio clip on its original recorder file. True when done, else the reason it was not."""
+    L = plan.get('link') or {}
+    if not L:
+        return 'geen broninformatie'
+    stereo = len(L['ptns']) == 2
+    e, how = SRC.find_audio(L['names'], float(L['pos']), float(L['dur']), None)
+    if e is None:
+        return how
+    ptn = L['ptns'][0]
+    ptns_all = [c.get('ptn') for c in plan['channels']]
+    if e['nch'] == 1:
+        idx = 0                                   # one file per channel (e.g. Tentacle, split mono)
+    elif ptn and all(ptns_all) and max(ptns_all) <= e['nch']:
+        idx = ptn - 1                             # Avid's track number is the channel in the recorder file
+    elif e['nch'] == len(ptns_all):
+        idx = plan['pick_index']                  # same channels, numbered differently: same position
+    else:
+        return 'kanaal %s past niet in een %d-kanaals bestand' % (ptn, e['nch'])
+    if stereo and not (e['nch'] == 2 and L['ptns'] == [1, 2]):
+        return 'stereoclip uit kanalen %s van een %d-kanaals bestand' % (L['ptns'], e['nch'])
+    if e['path'] not in linked_audio:
+        names = e['names'] if len(e['names']) == e['nch'] else \
+            [c.get('name') or 'CH%d' % (k + 1) for k, c in enumerate(plan['channels'])][:e['nch']]
+        names += ['CH%d' % (k + 1) for k in range(len(names), e['nch'])]
+        fn = os.path.basename(e['path'])
+        iid, bid, mx = gen.mp_audio_item(folder_id, fn, macp(os.path.dirname(e['path'])), e['nch'], e['sr'],
+                                         e['frames'], e['start'], e['bits'])
+        media_xml.append(mx); bt_ids.append((bid, gen.audio_metadata_blob(fn, names, ixml(names), plan['master'] or '')))
+        linked_audio[e['path']] = (iid, e)
+        log('  gelinkt: %s  %d ch (%s)' % (fn, e['nch'], how))
+    iid, e = linked_audio[e['path']]
+    inn = int(round((float(L['pos']) - e['start']) * FPS)) + it['trim_head']
+    codes = gen.channel_code(e['nch'], idx + 1, stereo=stereo and stereo_track)
+    notes = [] if how == 'naam' else ['gelinkt op timecode (geen naam die overeenkwam)']
+    effects_hex, clipfx = audio_effects(it, plan, pan_pts, notes)
+    fn = os.path.basename(e['path'])
+    c = dict(start=tc + it['r_start'], duration=it['r_length'], **{'in': inn},
+             name=(it['clips'][0].mob.name if it['clips'][0].mob is not None else fn),
+             media_ref=iid, media_start=e['start'], path=macp(e['path']), reel=plan['tape'],
+             media_frames=int(round(e['frames'] / e['sr'] * FPS)), codes=codes, stereo=stereo and stereo_track,
+             effects_hex=effects_hex, clipfx=clipfx)
+    xml.append(gen.ti_audio_clip(c))
+    report.append({'track': label, 'start': tc + it['r_start'], 'file': fn, 'linked': True,
+                   'channel': idx + 1, 'channels': e['nch'], 'status': 'ok', **({'notes': notes} if notes else {})})
+    return True
+
+
+def link_video_clip(SRC, r, it, t, ti_, tc):
+    """Link to: (mac path of the original, r with pos inside it) or (None, reason)."""
+    master, _, _ = polyplan.master_of(r['chain'])
+    tape, _, _, tstart = polyplan.tape_info(r['mob'])
+    names = polyplan.link_names(master, {'file_mob': r['mob'], 'tape': tape.name if tape is not None else None})
+    pos = float(polyplan.tape_tc_start(tape) + tstart + r['pos'])
+    e, how = SRC.find_video(names, pos, it['r_length'] / FPS, tc_seconds)
+    if e is None:
+        log('  video %s @ %s: Link to: %s, Avid-media gebruikt' % (master.name if master is not None else '?',
+                                                                    tc + it['r_start'], how))
+        return None, 'Link to: %s, Avid-media gebruikt' % how
+    info = SRC._probe(e)
+    s0 = tc_seconds(info)
+    r = dict(r, pos=(pos - s0) if s0 is not None else r['pos'])
+    return macp(e['path']), r
 
 
 def eq3_to_resolve(eq, notes):
@@ -403,6 +478,11 @@ def main():
     ap.add_argument('--video-handles', type=int, default=None,
                     help='handles (timeline frames) for the trimmed video copies; default: same as --handles')
     ap.add_argument('--path-map', action='append', default=[], help='MACPREFIX=LOCALPREFIX')
+    ap.add_argument('--mode', choices=('consolidate', 'copyall', 'link'), default='consolidate',
+                    help='consolidate: used parts plus handles (default); copyall: whole source files; '
+                         'link: link to the original files in --source-dir (searched recursively)')
+    ap.add_argument('--source-dir', action='append', default=[],
+                    help='folder with the original camera and sound files (Link to); may be given more than once')
     args = ap.parse_args()
     polyplan.HANDLE_FRAMES = max(0, args.handles)
     if args.video_handles is None:
@@ -410,6 +490,17 @@ def main():
     args.video_handles = max(0, args.video_handles)
     for m in args.path_map:
         a, b = m.split('=', 1); PATHMAP.append((a, b))
+    if args.mode == 'copyall':
+        args.copy_video = True                   # whole files, see make_video_segments(whole_only=...)
+    if args.mode == 'link':
+        args.copy_video = False
+    SRC = None
+    if args.mode == 'link':
+        if not args.source_dir:
+            log('Link to: geen bronmap opgegeven, de Avid-media worden gebruikt')
+        else:
+            SRC = sources.SourceIndex(args.source_dir, probe_video, local=local, log=log)
+    linked_audio = {}      # original path -> (media id, info)
 
     f, top, tc, tracks = aafmodel.load(args.aaf)
     global FPS, RATE
@@ -445,7 +536,8 @@ def main():
         xml = []
         for i, it in enumerate(items):
             if it['kind'] == 'clip':
-                plan = polyplan.plan_clip(it['clips'], it['length'], RATE, it.get('native_rate', False))
+                plan = polyplan.plan_clip(it['clips'], it['length'], RATE, it.get('native_rate', False),
+                                          whole=args.mode == 'copyall')
                 if plan is not None and plan.get('error'):
                     log('  clip buiten mediabestand: %s  (positie %.2fs, bestand %ss)  %s'
                         % (plan['master'], plan['file_pos'], '%.2f' % plan['file_dur'] if plan['file_dur'] is not None else '?', plan['path']))
@@ -455,6 +547,14 @@ def main():
                 if plan is None or any(c['path'] is None for c in plan['channels']):
                     report.append({'track': label, 'start': tc + it['r_start'], 'status': 'unresolved'})
                     continue
+                link_note = None
+                if SRC is not None:
+                    done_ = link_audio_clip(SRC, plan, it, label, stereo_track, pan_pts, tc, folder_id,
+                                            linked_audio, media_xml, bt_ids, xml, report)
+                    if done_ is True:
+                        continue
+                    link_note = 'Link to: %s, Avid-media gebruikt' % done_
+                    log('  %s @ %s: %s' % (label, tc + it['r_start'], link_note))
                 # trims at transitions move the clip head inside the planned segment
                 key = (tuple((c['path'], float(c['file_offset'])) for c in plan['channels']), float(plan['seg_dur']))
                 missing = [c['path'] for c in plan['channels'] if not os.path.exists(local(c['path']))]
@@ -497,6 +597,8 @@ def main():
                          media_frames=int(round(info['frames'] / info['sr'] * FPS)), codes=codes, stereo=stereo,
                          effects_hex=effects_hex, clipfx=clipfx)
                 xml.append(gen.ti_audio_clip(c))
+                if link_note:
+                    notes.insert(0, link_note)
                 report.append({'track': label, 'start': tc + it['r_start'], 'file': fn,
                                'channel': plan['pick_index'] + 1, 'channels': info['ch'], 'status': 'ok',
                                **({'notes': notes} if notes else {})})
@@ -583,6 +685,14 @@ def main():
             if not r or not aafmodel.file_url(r['mob']):
                 continue
             path = polyplan.mac_path(aafmodel.file_url(r['mob']))
+            if SRC is not None:
+                lk = link_video_clip(SRC, r, it, t, ti_, tc)
+                if lk[0] is not None:
+                    path, r = lk
+                    vprobe.setdefault(path, SRC._vprobe.get(local(path)) or probe_video(local(path)))
+                else:
+                    report.append({'track': t['name'] or 'V%d' % (sum(1 for u in tracks[:ti_ + 1] if u['kind'] == 'video')),
+                                   'start': tc + it['r_start'], 'status': 'video_unlinked', 'notes': [lk[1]]})
             if path not in vprobe:
                 if not os.path.exists(local(path)):
                     log('  missing video', path); vprobe[path] = None; continue
@@ -611,7 +721,8 @@ def main():
     if args.copy_video:
         vdir = os.path.join(os.path.abspath(args.out), 'Video')
         for path, rngs in uses.items():
-            segments[path] = make_video_segments(local(path), vprobe[path], rngs, vdir)
+            segments[path] = make_video_segments(local(path), vprobe[path], rngs, vdir,
+                                                 whole_only=args.mode == 'copyall')
     # pass 3: timeline items
     for ti_, t in enumerate(tracks):
         if t['kind'] != 'video':
