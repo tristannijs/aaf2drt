@@ -511,7 +511,7 @@ def main():
     log('Framerate: %.3f fps' % FPS)
     seqname = args.name or top.name
     safe = re.sub(r'[^\w\-. ]+', '_', seqname)
-    audio_dir = os.path.join(args.out, 'Audio')
+    audio_dir = os.path.join(os.path.abspath(args.out), 'Audio')
     os.makedirs(audio_dir, exist_ok=True)
     T = gen.Template(args.template)
     folder_id = re.search(r'<Sm2MpFolder DbId="([^"]+)"', T.mp).group(1)

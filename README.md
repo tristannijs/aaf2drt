@@ -44,6 +44,24 @@ hem als ontbrekend, maar de instellingen blijven bewaard. Of een plugin met JUCE
 app neemt hem dan mee, anders staat hij in het rapport. Avids eigen plugins (D-Verb, EQ3, Pro Compressor, ...)
 bestaan alleen als AAX en moeten dus vertaald worden; dat gebeurt voorlopig alleen voor D-Verb en EQ3.
 
+## Media: Consolidate, Copy All of Link to
+
+Zoals bij een AAF-export in Avid kies je wat er met de media gebeurt:
+
+- **Consolidate**: alleen de gebruikte stukken plus handles, uit je Avid MediaFiles (poly-WAV's, en beeld
+  zonder hercoderen als je dat aanvinkt).
+- **Copy All**: hetzelfde, maar met de volledige bestanden: één poly-WAV per bronclip en de hele video.
+- **Link to**: er wordt niets gekopieerd. Je kiest één of meer mappen met je originele camera- en
+  geluidsbestanden (submappen worden mee doorzocht) en de timeline verwijst daar rechtstreeks naar.
+  Elke clip wordt gekoppeld op naam en timecode; bij poly-WAV's van een recorder blijft het kanaal dat je in
+  Avid koos behouden, losse mono-bestanden (bv. Tentacle) worden per bestand gelinkt. Wat niet gevonden
+  wordt, komt uit de Avid MediaFiles en staat in het rapport. Andere geluidsformaten dan WAV (mp3, aif)
+  komen altijd uit de Avid-media. Effecten, gain, pan en kanaalkeuze komen in alle drie mee.
+
+Voor Link to met beeld dat je in DaVinci voor Avid transcodeert: render met "Individual clips" en
+"Filename uses: Source name" (de preset "Avid AAF" doet dat), zodat naam en timecode van het origineel
+bewaard blijven.
+
 ## Welke Resolve-versie
 
 Getest met **DaVinci Resolve Studio 21.1** op macOS. Nieuwere versies werken waarschijnlijk ook (Resolve leest
