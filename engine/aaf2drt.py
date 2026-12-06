@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 # data files (template.drt, fl_base.json) live next to the code, or in the bundle when frozen
 RES = getattr(sys, '_MEIPASS', HERE)
-import aafmodel, flmodel, polyplan, gen, codec, sources
+import aafmodel, flmodel, polyplan, gen, codec, sources, ptxmodel
 
 FPS = 24.0
 RATE = Fraction(24)
@@ -287,7 +287,7 @@ def link_audio_clip(SRC, plan, it, label, stereo_track, pan_pts, tc, folder_id, 
              name=(it['clips'][0].mob.name if it['clips'][0].mob is not None else fn),
              media_ref=iid, media_start=e['start'], path=macp(e['path']), reel=plan['tape'],
              media_frames=int(round(e['frames'] / e['sr'] * FPS)), codes=codes, stereo=stereo and stereo_track,
-             effects_hex=effects_hex, clipfx=clipfx)
+             effects_hex=effects_hex, clipfx=clipfx, flags=2 if it.get('pt_muted') else 0)
     xml.append(gen.ti_audio_clip(c))
     report.append({'track': label, 'start': tc + it['r_start'], 'file': fn, 'linked': True,
                    'channel': idx + 1, 'channels': e['nch'], 'status': 'ok', **({'notes': notes} if notes else {})})
@@ -464,6 +464,81 @@ def audio_effects(it, plan, pan_pts, notes=None):
     return (gen.effect_blob(groups, extra) if (groups or extra) else None), clipfx
 
 
+# ---------------------------------------------------------------- Pro Tools AAF
+def pt_pair_tracks(tracks, slots):
+    """A Pro Tools AAF writes every channel as its own mono track: a stereo track 'FX 1' becomes two tracks
+    'FX 1' in a row, with mono media per channel and no Avid track format. Merge such a pair into one stereo
+    track whose clips combine the L and R source clips (like Avid's channel combiner). Avid AAFs are left alone."""
+    audio = [t for t in tracks if t['kind'] == 'audio']
+    if any(aafmodel.track_format(slots[t['slot']]) != 1 for t in audio):
+        return tracks
+    out, i, merged, left = [], 0, 0, 0
+    while i < len(tracks):
+        t = tracks[i]
+        run = 1
+        while (t['kind'] == 'audio' and t['name'] and i + run < len(tracks)
+               and tracks[i + run]['kind'] == 'audio' and tracks[i + run]['name'] == t['name']):
+            run += 1
+        if run == 2:
+            m, n_un = pt_merge(t, tracks[i + 1])
+            out.append(m); merged += 1; left += n_un
+        else:
+            for k in range(run):
+                x = dict(tracks[i + k]); x['pt_k'] = k
+                if run > 1:
+                    x['name'] = '%s %d' % (t['name'], k + 1)
+                out.append(x)
+            if run > 2:
+                log('  %s: %d kanalen, blijven losse monotracks' % (t['name'], run))
+        i += run
+    if merged:
+        log('Pro Tools-AAF: %d stereotracks samengevoegd uit L/R-paren%s'
+            % (merged, ' (%d clips zonder tegenhanger, mono gelaten)' % left if left else ''))
+    return out
+
+
+def pt_merge(L, R):
+    rclips = {}
+    for it in R['items']:
+        if it['kind'] == 'clip':
+            rclips.setdefault((it['start'], it['length']), []).append(it)
+    items, unmatched = [], 0
+    for it in L['items']:
+        if it['kind'] == 'clip':
+            r = rclips.get((it['start'], it['length']))
+            if r and len(it['clips']) == 1 and len(r[0]['clips']) == 1:
+                it = dict(it)
+                it['clips'] = [it['clips'][0], r.pop(0)['clips'][0]]
+                it['combiner'] = True
+            else:
+                unmatched += 1
+        items.append(it)
+    m = dict(L)
+    m.update(items=items, pt_stereo=True, pt_k=0)
+    return m, unmatched
+
+
+def pt_apply(ptx, t, items, tc, fps):
+    """Clip gain and mutes from the Pro Tools session, matched by track, channel and position."""
+    name = t['name']
+    k = t.get('pt_k', 0)
+    base = name
+    if not any(p['track'] == base for p in ptx.placements):
+        base = name.rsplit(' ', 1)[0]                      # 'mu juist 3' -> 'mu juist', channel 3
+    sr = ptx.rate
+    for it in items:
+        if it['kind'] != 'clip':
+            continue
+        s = int(round(it['r_start'] * sr / fps)); e = int(round((it['r_start'] + it['r_length']) * sr / fps))
+        p = ptx.lookup(base, k, s, e)
+        if p is None:
+            continue
+        if p['muted']:
+            it['pt_muted'] = True
+        if abs(p['gain_db']) > 0.01:
+            it['ops'] = list(it['ops']) + [{'op': 'Audio Gain', 'params': {'Amplitude': 10 ** (p['gain_db'] / 20)}}]
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -483,6 +558,10 @@ def main():
                          'link: link to the original files in --source-dir (searched recursively)')
     ap.add_argument('--source-dir', action='append', default=[],
                     help='folder with the original camera and sound files (Link to); may be given more than once')
+    ap.add_argument('--ptx', default=None,
+                    help='Pro Tools-sessie (.ptx) waar de AAF uit komt: clip gain en gemute clips worden overgenomen')
+    ap.add_argument('--no-pt-pairs', action='store_true',
+                    help='Pro Tools-AAF: stereotracks niet samenvoegen (laat L en R als losse monotracks)')
     args = ap.parse_args()
     polyplan.HANDLE_FRAMES = max(0, args.handles)
     if args.video_handles is None:
@@ -516,6 +595,14 @@ def main():
     T = gen.Template(args.template)
     folder_id = re.search(r'<Sm2MpFolder DbId="([^"]+)"', T.mp).group(1)
     slots = {s.slot_id: s for s in top.slots}
+    PTX = None
+    if args.ptx:
+        PTX = ptxmodel.Session(args.ptx)
+        log('Pro Tools-sessie: %d clips, %d gemute, %d met clip gain'
+            % (len(PTX.placements), sum(p['muted'] for p in PTX.placements),
+               sum(1 for p in PTX.placements if abs(p['gain_db']) > 0.01)))
+    if not args.no_pt_pairs:
+        tracks = pt_pair_tracks(tracks, slots)
 
     media_xml, bt_ids = [], []
     rendered = {}          # plan key -> (filename, info)
@@ -530,8 +617,10 @@ def main():
             continue
         n_audio += 1
         label = t['name'] or 'A%d' % n_audio          # unnamed Avid tracks: A1, A2, ... in log and report
-        stereo_track = aafmodel.track_format(slots[t['slot']]) == 2
+        stereo_track = t.get('pt_stereo') or aafmodel.track_format(slots[t['slot']]) == 2
         items = aafmodel.resolve_edits(t['items'])
+        if PTX is not None:
+            pt_apply(PTX, t, items, tc, FPS)
         pan_pts = aafmodel.track_pan_points(t['track_ops'], slots[t['slot']].segment.length or 0)
         xml = []
         for i, it in enumerate(items):
@@ -595,7 +684,7 @@ def main():
                          name=(it['clips'][0].mob.name if it['clips'][0].mob is not None else fn),
                          media_ref=iid, media_start=info['start'], path=macp(os.path.join(audio_dir, fn)), reel=plan['tape'],
                          media_frames=int(round(info['frames'] / info['sr'] * FPS)), codes=codes, stereo=stereo,
-                         effects_hex=effects_hex, clipfx=clipfx)
+                         effects_hex=effects_hex, clipfx=clipfx, flags=2 if it.get('pt_muted') else 0)
                 xml.append(gen.ti_audio_clip(c))
                 if link_note:
                     notes.insert(0, link_note)

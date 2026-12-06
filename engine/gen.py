@@ -314,7 +314,7 @@ def ti_audio_clip(c):
        <WasDisbanded>false</WasDisbanded>
        <MarkersBA/>
        <UiMemento>0</UiMemento>
-       <Flags>0</Flags>
+       <Flags>{c.get('flags', 0)}</Flags>
        <PriorityIndex>0</PriorityIndex>
        {effx}
        <ImportExportMetadataBA/>

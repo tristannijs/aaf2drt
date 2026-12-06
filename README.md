@@ -98,6 +98,23 @@ codecs worden volledig gekopieerd. Finder kan DNxHD-bestanden vaak niet tonen zo
 leest ze wel. Stukken van hetzelfde
 bestand die minder dan een seconde uit elkaar liggen, worden samen in één bestand gezet.
 
+## Pro Tools-AAF
+
+aaf2drt leest ook een AAF uit Pro Tools (*File → Export → Selected Tracks as New AAF/OMF*, met
+*Consolidate from source media*). Pro Tools schrijft elk kanaal als een aparte monotrack met dezelfde naam;
+aaf2drt voegt zo'n L/R-paar weer samen tot één stereotrack met stereoclips. Tracks met meer dan twee kanalen
+(5.1, LCR) blijven losse monotracks, genummerd per kanaal.
+
+Fades en randen die niet op een frame vallen, rendert Pro Tools zelf als korte clips ("Fade",
+"Sample accurate edit"); die komen gewoon mee. Clip gain en gemute clips zitten niet in een Pro Tools-AAF.
+Geef daarvoor de sessie mee waar de AAF uit komt:
+
+    python engine/aaf2drt.py --aaf sessie.aaf --out uitvoer --ptx sessie.ptx
+
+De clip gain wordt het clipvolume in Resolve (ook op de fade-clips) en gemute clips worden uitgeschakelde clips.
+Met `--no-pt-pairs` blijven de L/R-tracks los. Plugins, volume-automatie en Clip Effects (clip-EQ) uit Pro
+Tools worden niet overgenomen.
+
 ## Beperkingen
 
 Drop-frame-tijdcode (29.97/59.94) wordt juist gerekend, maar is nog niet met een echte AAF getest. Voor plugins:
