@@ -52,6 +52,12 @@
     <div><button class="b" onclick="pickAaf()">Kies…</button></div>
   </div>
   <div class="row">
+    <div class="num">01b</div>
+    <div class="label">Pro Tools-sessie<small>optioneel: de .ptx waar een Pro Tools-AAF uit komt, voor clip gain, gemute clips en clip-EQ</small></div>
+    <div><div class="path empty" id="ptx">nog niet gekozen</div></div>
+    <div><button class="b" onclick="pickPtx()">Kies…</button></div>
+  </div>
+  <div class="row">
     <div class="num">02</div>
     <div class="label">Uitvoermap<small>hier komen de .drt, de WAV's en (als je dat kiest) het beeld</small></div>
     <div><div class="path empty" id="out">nog niet gekozen</div></div>
@@ -102,7 +108,7 @@
   <details id="logbox"><summary>Logboek</summary><pre id="log"></pre></details>
 </main>
 <script>
-const TOKEN="__TOKEN__"; const S={aaf:null,out:null,srcs:[]};
+const TOKEN="__TOKEN__"; const S={aaf:null,out:null,srcs:[],ptx:null};
 function mode(){return document.querySelector('input[name=mode]:checked').value;}
 function modeChanged(){const m=mode(); document.getElementById("rowSrc").style.display=m==="link"?"":"none";
   document.querySelectorAll(".cons").forEach(e=>e.style.display=m==="consolidate"?"":"none");}
@@ -113,11 +119,12 @@ async function api(p,b={}){const r=await fetch(p,{method:"POST",headers:{"X-Toke
 function setPath(id,v){const e=document.getElementById(id);e.textContent=v||"nog niet gekozen";e.classList.toggle("empty",!v);}
 async function pickAaf(){const r=await api("/pick",{kind:"file",prompt:"Kies de AAF (Link to)"}); if(!r.path)return; S.aaf=r.path; setPath("aaf",r.path);
   if(!S.out){const base=r.path.replace(/\.aaf$/i,""); S.out=base+"_Resolve"; setPath("out",S.out);} }
+async function pickPtx(){const r=await api("/pick",{kind:"file",prompt:"Kies de Pro Tools-sessie (.ptx)"}); if(r.path){S.ptx=r.path;setPath("ptx",r.path);} }
 async function pickOut(){const start=S.aaf?S.aaf.replace(/\/[^\/]+$/,""):null; const r=await api("/pick",{kind:"folder",prompt:"Kies of maak een uitvoermap",start}); if(r.path){S.out=r.path;setPath("out",r.path);} }
 async function run(){
   if(!S.aaf||!S.out) return alert("Kies eerst een AAF en een uitvoermap.");
   if(mode()==="link"&&!S.srcs.length) return alert("Kies bij Link to minstens één bronmap.");
-  const r=await api("/run",{aaf:S.aaf,out:S.out,mode:mode(),sources:S.srcs,handles:document.getElementById("handles").value,copy_video:document.getElementById("copyvideo").checked,video_handles:document.getElementById("vhandles").value});
+  const r=await api("/run",{aaf:S.aaf,out:S.out,mode:mode(),sources:S.srcs,ptx:S.ptx,handles:document.getElementById("handles").value,copy_video:document.getElementById("copyvideo").checked,video_handles:document.getElementById("vhandles").value});
   if(r.error) return alert(r.error);
   logN=0; document.getElementById("log").textContent=""; document.getElementById("summary").style.display="none";
   document.getElementById("bRun").disabled=true; document.getElementById("bar").style.display="block";

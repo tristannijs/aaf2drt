@@ -91,6 +91,8 @@ def run_engine(params):
             "--handles", str(int(params.get("handles", 10)))]
     mode = params.get("mode") or "consolidate"
     args += ["--mode", mode]
+    if params.get("ptx"):
+        args += ["--ptx", params["ptx"]]
     if mode == "link":
         for d in params.get("sources") or []:
             args += ["--source-dir", d]

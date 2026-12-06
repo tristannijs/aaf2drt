@@ -63,6 +63,7 @@ class Session:
         if not self.rate:
             raise ValueError('samplerate van de sessie niet gevonden')
         self._regions()
+        self._clip_effects()
         self._tracks()
         self._placements()
 
@@ -145,6 +146,48 @@ class Session:
                 self.regions[ridx] = {'name': name, 'offset': off, 'length': ln, 'gain_db': gain}
                 ridx += 1
 
+    def _clip_effects(self):
+        """Pro Tools Clip Effects (Channel Strip on a clip): one parameter chunk per clip, linked to the clip
+        definitions by an 8-byte id stored just before the 'tSkC' tag. Parameters are normalised 0..1 doubles
+        ('px' records). Only EQ and filters are converted; frequencies use the 20 Hz - 20 kHz log taper,
+        gains are read as +/-18 dB around the centre (close, not exact)."""
+        d = self.d
+        spans = []
+        ridx = 0
+        for b in self.blocks:
+            if b.ctype not in (0x100B, 0x262A):
+                continue
+            for c in b.child:
+                if c.ctype not in (0x1008, 0x2629) or not c.child:
+                    continue
+                spans.append((c.offset, c.offset + c.size, ridx))
+                ridx += 1
+        pos = d.find(b'tSkC')
+        while pos != -1:
+            q = d.find(b'cfx_param_chnk', pos, pos + 200)
+            if q != -1:
+                key = d[pos - 9:pos - 1]
+                params, m = {}, d.find(b'px\x01\x00', q, q + 4000)
+                while m != -1 and m < q + 4000:
+                    nl = struct.unpack_from('<I', d, m + 8)[0]
+                    if nl > 64:
+                        break
+                    name = d[m + 12:m + 12 + nl].decode('latin1')
+                    params[name] = struct.unpack_from('<d', d, m + 12 + nl)[0]
+                    if name == 'Fader Volume On/Off':
+                        break
+                    m = d.find(b'px\x01\x00', m + 12 + nl + 8, q + 4000)
+                eq = _cfx_bands(params)
+                if eq:
+                    o = d.find(key)
+                    while o != -1:
+                        if abs(o - pos) > 100:
+                            for a, z, r in spans:
+                                if a <= o < z:
+                                    self.regions[r]['eq'] = eq
+                        o = d.find(key, o + 1)
+            pos = d.find(b'tSkC', pos + 4)
+
     def _tracks(self):
         self.chan = {}       # channel index -> (track name, position in track, channel count)
         for b in self.blocks:
@@ -186,7 +229,8 @@ class Session:
                             name, k, nch = self.chan[count]
                             self.placements.append({'track': name, 'channel': count, 'k': k, 'nch': nch,
                                                     'start': start, 'length': r['length'], 'gain_db': r['gain_db'],
-                                                    'muted': d[e.offset + 2] == 0x01, 'name': r['name']})
+                                                    'muted': d[e.offset + 2] == 0x01, 'name': r['name'],
+                                                    'eq': r.get('eq')})
                 count += 1
 
     def lookup(self, track, k, start, end):
@@ -199,3 +243,27 @@ class Session:
             if o > ov:
                 best, ov = p, o
         return best
+
+
+def _cfx_bands(P):
+    """Channel Strip clip parameters -> aaf2drt's 6 Resolve clip-EQ bands, or None when nothing is changed."""
+    if not P or P.get('EQ On/Off', 1) < 0.5 and P.get('Filters On/Off', 1) < 0.5:
+        return None
+    hz = lambda n: 20 * 1000 ** n
+    db = lambda n: (n - 0.5) * 36
+    on = lambda k: P.get(k, 0) > 0.5
+    bands = [{'on': False} for _ in range(6)]
+    changed = False
+    if P.get('Filters On/Off', 1) > 0.5:
+        if on('Filter 1 In/Out'):
+            bands[0] = {'on': True, 'freq': hz(P.get('Filter 1 Frequency', 0))}; changed = True
+        if on('Filter 2 In/Out'):
+            bands[5] = {'on': True, 'freq': hz(P.get('Filter 2 Frequency', 1))}; changed = True
+    if P.get('EQ On/Off', 1) > 0.5:
+        for i, nm, typ in ((1, 'Low', 0), (2, 'Low-Mid', 1), (3, 'High-Mid', 1), (4, 'High', 0)):
+            g = P.get('EQ %s Gain' % nm, 0.5)
+            if on('EQ %s In/Out' % nm) and abs(g - 0.5) > 1e-3:
+                bands[i] = {'on': True, 'freq': hz(P.get('EQ %s Frequency' % nm, 0.5)), 'gain': round(db(g), 1),
+                            'type': typ if i in (1, 4) else 1}
+                changed = True
+    return bands if changed else None

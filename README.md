@@ -111,9 +111,10 @@ Geef daarvoor de sessie mee waar de AAF uit komt:
 
     python engine/aaf2drt.py --aaf sessie.aaf --out uitvoer --ptx sessie.ptx
 
-De clip gain wordt het clipvolume in Resolve (ook op de fade-clips) en gemute clips worden uitgeschakelde clips.
-Met `--no-pt-pairs` blijven de L/R-tracks los. Plugins, volume-automatie en Clip Effects (clip-EQ) uit Pro
-Tools worden niet overgenomen.
+De clip gain wordt het clipvolume in Resolve (ook op de fade-clips), gemute clips worden uitgeschakelde clips,
+en de EQ en filters van Clip Effects worden de clip-EQ in Resolve (frequenties exact, gain bij benadering).
+In de app kies je de sessie bij *Pro Tools-sessie*. Met `--no-pt-pairs` blijven de L/R-tracks los.
+Plugins, volume-automatie en de dynamics van Clip Effects worden niet overgenomen.
 
 ## Beperkingen
 

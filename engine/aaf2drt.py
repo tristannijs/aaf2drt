@@ -434,6 +434,8 @@ def audio_effects(it, plan, pan_pts, notes=None):
     notes = [] if notes is None else notes
     db, kf = aafmodel.gain_db(it['ops'])
     plug_db, eq_bands, fx_records = clip_plugins(it['ops'], notes)
+    if eq_bands is None and it.get('pt_eq'):
+        eq_bands = it['pt_eq']
     db += plug_db
     head = float(plan['head']) * FPS             # file frame at the (untrimmed) clip start
     L = it['length']
@@ -535,6 +537,8 @@ def pt_apply(ptx, t, items, tc, fps):
             continue
         if p['muted']:
             it['pt_muted'] = True
+        if p.get('eq'):
+            it['pt_eq'] = p['eq']
         if abs(p['gain_db']) > 0.01:
             it['ops'] = list(it['ops']) + [{'op': 'Audio Gain', 'params': {'Amplitude': 10 ** (p['gain_db'] / 20)}}]
 
